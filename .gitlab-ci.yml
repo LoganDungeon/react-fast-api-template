@@ -1,0 +1,187 @@
+before_script:
+  # creates a URL safe version of the project name for use in URLs
+  - export SAFE_PROJECT_NAME=$(echo $CI_PROJECT_NAME | sed 's/[^[:alnum:]]/-/g' | tr -s '-' | tr '[:upper:]' '[:lower:]')
+  - export STAGE_SERVER_SUB_DOMAIN=$SAFE_PROJECT_NAME
+  - export PROD_SERVER_SUB_DOMAIN=$SAFE_PROJECT_NAME
+  - export PERSISTENT_FILE_STORAGE=$SAFE_PROJECT_NAME
+
+variables:
+  # original server variables
+  STAGE_SERVER_IP: <redacted>
+  PROD_SERVER_IP: <redacted>
+  STAGE_SERVER_USER: deploy
+  PROD_SERVER_USER: deploy
+  STAGE_IMAGE_APP_TAG_FRONTEND: ${CI_REGISTRY_IMAGE}:stage_frontend
+  STAGE_IMAGE_APP_TAG_BACKEND: ${CI_REGISTRY_IMAGE}:stage_backend
+  PROD_IMAGE_APP_TAG_FRONTEND: ${CI_REGISTRY_IMAGE}:prod_frontend
+  PROD_IMAGE_APP_TAG_BACKEND: ${CI_REGISTRY_IMAGE}:prod_backend
+  STAGE_SERVER_DOMAIN: <redacted>
+  PROD_SERVER_DOMAIN: <redacted>
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+
+stages:
+  - build
+  - staging
+  - release
+  - deploy
+
+build-frontend:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"${CI_REGISTRY}\":{\"auth\":\"$(printf "%s:%s" "${CI_REGISTRY_USER}" "${CI_REGISTRY_PASSWORD}" | base64 -w 0)\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor
+      --cache=true
+      --compressed-caching=false
+      --use-new-run
+      --cleanup
+      --context "${CI_PROJECT_DIR}"/frontend/
+      --log-timestamp=true
+      --dockerfile $CI_PROJECT_DIR/frontend/Dockerfile
+      --destination "${STAGE_IMAGE_APP_TAG_FRONTEND}"
+  timeout:  5h
+  tags:
+    - abra
+
+build-backend:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"${CI_REGISTRY}\":{\"auth\":\"$(printf "%s:%s" "${CI_REGISTRY_USER}" "${CI_REGISTRY_PASSWORD}" | base64 -w 0)\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor
+      --cache=true
+      --compressed-caching=false
+      --use-new-run
+      --cleanup
+      --context "${CI_PROJECT_DIR}"/backend/
+      --log-timestamp=true
+      --dockerfile $CI_PROJECT_DIR/backend/Dockerfile
+      --destination "${STAGE_IMAGE_APP_TAG_BACKEND}"
+  timeout:  5h
+  tags:
+    - abra
+
+deploy-to-stage:
+  stage: staging
+  image:
+    name: debian:stable-slim
+  script:
+    # install ssh and update root certificates to use https
+    - apt update
+    - apt install -y docker-compose
+    - apt install -y python3-paramiko
+    - apt install -y openssh-client
+    - mkdir -p ~/.ssh
+    - ssh-keyscan -t rsa $STAGE_SERVER_IP >> ~/.ssh/known_hosts
+    # setup ssh with private key from gitlab variables
+    - echo -e "Host *\n\tStrictHostKeyChecking no\n\n" > ~/.ssh/config
+    - eval $(ssh-agent -s)
+    - echo "$SSH_STAGE_SERVER_PRIVATE_KEY" | tr -d '\r' | ssh-add - > /dev/null
+    # login to gitlab container registry
+    - docker login -u ${CI_REGISTRY_USER} -p ${CI_REGISTRY_PASSWORD} $CI_REGISTRY_IMAGE
+    # add environment variables to server and docker-compose location
+    - echo "IMAGE_APP_TAG_BACKEND=$STAGE_IMAGE_APP_TAG_BACKEND" >> .env
+    - echo "IMAGE_APP_TAG_FRONTEND=$STAGE_IMAGE_APP_TAG_FRONTEND" >> .env
+    - echo "SUB_DOMAIN=$STAGE_SERVER_SUB_DOMAIN" >> .env
+    - echo "SERVER_DOMAIN=$STAGE_SERVER_DOMAIN" >> .env
+    # export environment variables for docker-compose
+    - export DEBUG=true
+    - export JWT_SECRET=$JWT_SECRET
+
+    # run docker-compose remotely from within the pipeline docker container targeting the remote server
+    - docker-compose -H "ssh://$STAGE_SERVER_USER@$STAGE_SERVER_IP" down --remove-orphans --rmi 'all'
+    - docker-compose -H "ssh://$STAGE_SERVER_USER@$STAGE_SERVER_IP" pull --no-parallel
+    - docker-compose -H "ssh://$STAGE_SERVER_USER@$STAGE_SERVER_IP" up -d
+  tags:
+    - abra
+
+release-frontend:
+  stage: release
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"${CI_REGISTRY}\":{\"auth\":\"$(printf "%s:%s" "${CI_REGISTRY_USER}" "${CI_REGISTRY_PASSWORD}" | base64 -w 0)\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor
+      --cache=true
+      --compressed-caching=false
+      --use-new-run
+      --cleanup
+      --context "${CI_PROJECT_DIR}"/frontend/
+      --log-timestamp=true
+      --dockerfile $CI_PROJECT_DIR/frontend/Dockerfile
+      --destination "${PROD_IMAGE_APP_TAG_FRONTEND}"
+  timeout:  5h
+  tags:
+    - abra
+  only:
+    - main
+
+release-backend:
+  stage: release
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"${CI_REGISTRY}\":{\"auth\":\"$(printf "%s:%s" "${CI_REGISTRY_USER}" "${CI_REGISTRY_PASSWORD}" | base64 -w 0)\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor
+      --cache=true
+      --compressed-caching=false
+      --use-new-run
+      --cleanup
+      --context "${CI_PROJECT_DIR}"/backend/
+      --log-timestamp=true
+      --dockerfile $CI_PROJECT_DIR/backend/Dockerfile
+      --destination "${PROD_IMAGE_APP_TAG_BACKEND}"
+  timeout:  5h
+  tags:
+    - abra
+  only:
+    - main
+
+deploy-to-prod:
+  stage: deploy
+  image:
+    name: debian:stable-slim
+  script:
+    # install ssh and update root certificates to use https
+    - apt update
+    - apt install -y docker-compose
+    - apt install -y python3-paramiko
+    - apt install -y openssh-client
+    - mkdir -p ~/.ssh
+    - ssh-keyscan -t rsa $PROD_SERVER_IP >> ~/.ssh/known_hosts
+    # setup ssh with private key from gitlab variables
+    - echo -e "Host *\n\tStrictHostKeyChecking no\n\n" > ~/.ssh/config
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PROD_SERVER_PRIVATE_KEY" | tr -d '\r' | ssh-add - > /dev/null
+    # login to gitlab container registry
+    - docker login -u ${CI_REGISTRY_USER} -p ${CI_REGISTRY_PASSWORD} $CI_REGISTRY_IMAGE
+    # add environment variables to server and docker-compose location
+    - echo "IMAGE_APP_TAG_BACKEND=$PROD_IMAGE_APP_TAG_BACKEND" >> .env
+    - echo "IMAGE_APP_TAG_FRONTEND=$PROD_IMAGE_APP_TAG_FRONTEND" >> .env
+    - echo "SUB_DOMAIN=$PROD_SERVER_SUB_DOMAIN" >> .env
+    - echo "SERVER_DOMAIN=$PROD_SERVER_DOMAIN" >> .env
+    # export environment variables for docker-compose
+    - export DEBUG=false
+    - export JWT_SECRET=$JWT_SECRET
+
+    # run docker-compose remotely from within the pipeline docker container targeting the remote server
+    - docker-compose -H "ssh://$PROD_SERVER_USER@$PROD_SERVER_IP" down --remove-orphans --rmi 'all'
+    - docker-compose -H "ssh://$PROD_SERVER_USER@$PROD_SERVER_IP" pull --no-parallel
+    - docker-compose -H "ssh://$PROD_SERVER_USER@$PROD_SERVER_IP" up -d
+  tags:
+    - abra
+  only:
+    - main

@@ -1,0 +1,37 @@
+version: '3.7'
+
+services:
+  backend:
+    image: ${IMAGE_APP_TAG_BACKEND}
+    container_name: ${SAFE_PROJECT_NAME}-backend
+    environment:
+      - DEBUG
+      - JWT_SECRET
+    volumes:
+      - /srv/apps/${PERSISTENT_FILE_STORAGE}/db/:/app_container/app/data  # Mounts a volume for SQLite database
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-backend.rule=Host(`${SUB_DOMAIN}.${SERVER_DOMAIN}`) && PathPrefix(`/backend`)"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-backend.entrypoints=websecure"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-backend.tls.certresolver=letsencrypt"
+      - "traefik.http.services.${SAFE_PROJECT_NAME}-backend.loadbalancer.server.port=18080"
+      - "traefik.http.middlewares.backend-strip-prefix.stripprefix.prefixes=/backend"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-backend.middlewares=backend-strip-prefix"
+    networks:
+      - front
+
+  frontend:
+    image: ${IMAGE_APP_TAG_FRONTEND}
+    container_name: ${SAFE_PROJECT_NAME}-frontend
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-frontend.rule=Host(`${SUB_DOMAIN}.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-frontend.entrypoints=websecure"
+      - "traefik.http.routers.${SAFE_PROJECT_NAME}-frontend.tls.certresolver=letsencrypt"
+      - "traefik.http.services.${SAFE_PROJECT_NAME}-frontend.loadbalancer.server.port=80"
+    networks:
+      - front
+
+networks:
+  front:
+    external: true

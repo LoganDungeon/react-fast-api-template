@@ -1,0 +1,7 @@
+{
+  "$schema": "./frontend/node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["backend/**"],
+  "options": {
+    "typeAware": true
+  }
+}

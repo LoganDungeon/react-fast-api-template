@@ -1,0 +1,5 @@
+{
+  "oxc.typeAware": true,
+  "oxc.path.oxlint": "/home/jonas/Documents/Code/React/react-fast-api-template/frontend/node_modules/.bin/oxlint",
+  "oxc.path.tsgolint": "/home/jonas/Documents/Code/React/react-fast-api-template/frontend/node_modules/.bin/tsgolint"
+}
